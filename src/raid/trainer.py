@@ -1,6 +1,24 @@
+import copy
+import random
+
+import numpy as np
 import torch
 from pathlib import Path
 from raid.losses import masked_mse
+
+
+def seed_everything(seed):
+    """Seed python, numpy and torch (CPU + all GPUs) so model init is repeatable.
+
+    The crops and shuffle order are seeded separately through the DataLoader generator
+    (build_dataloaders). cuDNN is set to deterministic algorithms; a few GPU kernels
+    (e.g. some upsampling backward passes) can still differ in the last bits between runs.
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
 
 def train_one_epoch(model, loader, optimizer, device):
     model.train()
@@ -15,12 +33,37 @@ def train_one_epoch(model, loader, optimizer, device):
     return total / len(loader)
 
 @torch.no_grad()
+def forward_full(model, x):
+    """model(x) for a full grid, robust to a GPU shared with other jobs: on CUDA out-of-memory, free the cache
+    and retry once, then run this one sample on the CPU (same fp32 result, slower). Returns on x's device."""
+    try:
+        return model(x)
+    except torch.OutOfMemoryError:
+        pass
+    torch.cuda.empty_cache()
+    try:
+        return model(x)
+    except torch.OutOfMemoryError:
+        pass
+    torch.cuda.empty_cache()
+    print(f"  CUDA out of memory for a {tuple(x.shape[-2:])} grid, running it on the CPU", flush=True)
+    n = torch.get_num_threads()
+    torch.set_num_threads(min(n, 8))          # shared machine
+    try:
+        return copy.deepcopy(model).cpu()(x.cpu()).to(x.device)
+    finally:
+        torch.set_num_threads(n)
+
+
+@torch.no_grad()
 def validate(model, loader, device):
     model.eval()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()              # give back the training batches' cache before full grids
     total = 0.0
     for x, y, mask in loader:
         x, y, mask = x.to(device), y.to(device), mask.to(device)
-        total += masked_mse(model(x), y, mask).item()
+        total += masked_mse(forward_full(model, x), y, mask).item()
     return total / len(loader)
 
 def fit(model, train_loader, val_loader, cfg, device):

@@ -1,0 +1,74 @@
+data:
+  raw_800m:
+    path: /data/osea/s3-osea/Norkyst/avg
+    location_name: norkyst
+    resolution_tag: 800m
+  raw_160m:
+    path: /data/osea/s3-osea/Norfjords/A04_v3/avg
+    location_name: norfjords
+    resolution_tag: 160m
+
+  ## all 13 NorFjords regions (the whole coast; A04 is data/processed). The model is meant for these regions and
+  ## new years, so they all train; the test is 2026 in every region (evaluate.py --processed_dir <region>).
+  ## Validation (picks best.pt): days 1-5 of every month in every region (fold dayval), see split.folds.
+  processed_dir:
+    - /data/prosjekt/15915_RAID/data/processed_A01/
+    - /data/prosjekt/15915_RAID/data/processed_A02/
+    - /data/prosjekt/15915_RAID/data/processed_A03/
+    - /data/prosjekt/15915_RAID/data/processed/
+    - /data/prosjekt/15915_RAID/data/processed_A05/
+    - /data/prosjekt/15915_RAID/data/processed_A06/
+    - /data/prosjekt/15915_RAID/data/processed_A07/
+    - /data/prosjekt/15915_RAID/data/processed_A08/
+    - /data/prosjekt/15915_RAID/data/processed_A09/
+    - /data/prosjekt/15915_RAID/data/processed_A10/
+    - /data/prosjekt/15915_RAID/data/processed_A11/
+    - /data/prosjekt/15915_RAID/data/processed_A12/
+    - /data/prosjekt/15915_RAID/data/processed_A13/
+
+  input_vars: [u, v]                    # from 800m, reprojected onto the 160m grid; must start with target_vars
+  target_vars: [u, v]                   # from 160m
+  ## loss (train and val) weighted by <each region>/loss_mask_uv_weight (scripts/make_loss_masks.py):
+  ## (B soft) per day: weight = share of the cell-day's error that is small-scale, 0..1; real 160m target
+  loss_mask: loss_mask_uv_weight
+  static_inputs: [bathymetry, land_mask, distance_to_coast]
+
+  ## vertical level index into s_rho / s_w; variables not listed default to -1 (surface).
+  ## ignored for 2D variables (e.g. zeta).
+  levels:
+    temp: -1
+    salt: -1
+    u: -1
+    v: -1
+
+split:
+  test:
+    years: [2026]               # never touched during training/CV
+  folds:
+    ## 2023 has only 12 days (Dec 20-31), so year folds trained on ~1 year each. dayval uses both years:
+    ## days 1-5 of every month validate (~16% of days, every season); training drops them and 1 day on each side
+    ## (day 6 and the month's last day), as consecutive days are correlated
+    dayval: {train: [2023, 2024, 2025], val: [2023, 2024, 2025], val_days_of_month: [1, 2, 3, 4, 5], gap_days: 1}
+  full:                         # final model on all non-test years, selected with --fold full; no val
+    train: [2023, 2024, 2025]
+
+
+model:
+  name: unet
+  base_channels: 64     # 64-128-256-512 (7.8 M parameters); must be divisible by 8 (GroupNorm)
+  depth: 3              # 3 poolings: 256 patch -> 32 at the bottleneck
+
+train:
+  patch_size: 256       # keep a multiple of 2**depth
+  batch_size: 8
+  num_workers: 4
+  lr: 0.0003
+  edge_pixels: 0        # cells dropped from each grid edge in the TRAINING loss (inputs keep them); 0 = none
+  val_edge_pixels: 0    # same for the VALIDATION loss that picks best.pt; keep it fixed across runs you compare
+  crops_per_day: 2      # per region and day: 13 regions x ~590 training days x 2 = ~15 400 crops per epoch
+  val_day_stride: 3     # every 3rd validation day per region: ~40 of 120 days x 13 regions
+  val_all_regions: true # validate in every training region (default with a day-of-month split)
+  seed: 0               # model init, crops and batch order; override with --seed
+  epochs: 20
+
+output_dir: experiments/step1b_unet_uv_maskweight_13reg_c64

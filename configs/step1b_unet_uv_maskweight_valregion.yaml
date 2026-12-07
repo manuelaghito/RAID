@@ -1,0 +1,71 @@
+data:
+  raw_800m:
+    path: /data/osea/s3-osea/Norkyst/avg
+    location_name: norkyst
+    resolution_tag: 800m
+  raw_160m:
+    path: /data/osea/s3-osea/Norfjords/A04_v3/avg
+    location_name: norfjords
+    resolution_tag: 160m
+
+  ## A04 is the test region and must be unseen: neighbouring domains overlap (A02, A03 and A05 together cover 60%
+  ## of A04's sea cells), so they are left out entirely. Training: A06-A13 on all non-test years; validation (picks
+  ## best.pt): A01, all non-test years (A01 shares no water with A04 or A06-A13). Use with --fold regionval.
+  ## Test: evaluate.py --processed_dir .../processed (A04), 2026. Region overlaps: validate/holdout/region_overlap.txt
+  processed_dir:
+    - /data/prosjekt/15915_RAID/data/processed_A06/
+    - /data/prosjekt/15915_RAID/data/processed_A07/
+    - /data/prosjekt/15915_RAID/data/processed_A08/
+    - /data/prosjekt/15915_RAID/data/processed_A09/
+    - /data/prosjekt/15915_RAID/data/processed_A10/
+    - /data/prosjekt/15915_RAID/data/processed_A11/
+    - /data/prosjekt/15915_RAID/data/processed_A12/
+    - /data/prosjekt/15915_RAID/data/processed_A13/
+  val_processed_dir:
+    - /data/prosjekt/15915_RAID/data/processed_A01/
+
+  input_vars: [u, v]                    # from 800m, reprojected onto the 160m grid; must start with target_vars
+  target_vars: [u, v]                   # from 160m
+  ## loss (train and val) weighted by <each region>/loss_mask_uv_weight (scripts/make_loss_masks.py):
+  ## (B soft) per day: weight = share of the cell-day's error that is small-scale, 0..1; real 160m target
+  loss_mask: loss_mask_uv_weight
+  static_inputs: [bathymetry, land_mask, distance_to_coast]
+
+  ## vertical level index into s_rho / s_w; variables not listed default to -1 (surface).
+  ## ignored for 2D variables (e.g. zeta).
+  levels:
+    temp: -1
+    salt: -1
+    u: -1
+    v: -1
+
+split:
+  test:
+    years: [2026]               # never touched during training/CV
+  folds:                        # regionval: every non-test year trains (A06-A13) and validates (A01)
+    regionval: {train: [2023, 2024, 2025], val: [2023, 2024, 2025]}
+    ## twin: training years as fold val2024 of the A04 runs, same validation; tests whether more years help
+    ## (the all-years "full" models have been worse than the fold ensembles)
+    regionval_no2024: {train: [2023, 2025], val: [2023, 2024, 2025]}
+  full:                         # final model on all non-test years, selected with --fold full; no val
+    train: [2023, 2024, 2025]
+
+
+model:
+  name: unet
+  base_channels: 32     # 32-64-128-256; must be divisible by 8 (GroupNorm)
+  depth: 3              # 3 poolings: 256 patch -> 32 at the bottleneck
+
+train:
+  patch_size: 256       # keep a multiple of 2**depth
+  batch_size: 8
+  num_workers: 4
+  lr: 0.0003
+  edge_pixels: 0        # cells dropped from each grid edge in the TRAINING loss (inputs keep them); 0 = none
+  val_edge_pixels: 0    # same for the VALIDATION loss that picks best.pt; keep it fixed across runs you compare
+  crops_per_day: 1      # per region and day (default 20): 8 regions x 743 days = 5944 crops per epoch (A04-only fold run: 7540)
+  val_day_stride: 2     # validate on every 2nd day of A01 (372 of 743 days)
+  seed: 0               # model init, crops and batch order; override with --seed
+  epochs: 20
+
+output_dir: experiments/step1b_unet_uv_maskweight_valregion

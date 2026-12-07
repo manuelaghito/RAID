@@ -22,7 +22,11 @@ def apply_fold(cfg, fold_name):
 
     Works on the raw config dict (before dict_to_namespace); used by train.py and evaluate.py so
     both resolve a fold, and so its run directory, the same way.
+
+    A fold may also split days within the years: val_days_of_month (e.g. [1, 2, 3, 4, 5]) are the validation days,
+    and training drops them plus gap_days calendar days on each side (consecutive days are correlated).
     """
+    fold = {}
     if fold_name == "full":
         train, val = cfg["split"]["full"]["train"], []
     else:
@@ -30,5 +34,7 @@ def apply_fold(cfg, fold_name):
         train, val = fold["train"], fold["val"]
     cfg["split"]["train"] = {"years": train}
     cfg["split"]["val"] = {"years": val}
+    cfg["split"]["val_days_of_month"] = fold.get("val_days_of_month")
+    cfg["split"]["gap_days"] = fold.get("gap_days", 0)
     cfg["output_dir"] = f"{var_dir(cfg)}/{fold_name}"
     return cfg
